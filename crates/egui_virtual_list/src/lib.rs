@@ -50,6 +50,13 @@ pub struct VirtualList {
     // The value should be the number of items that were added at the top.
     items_inserted_at_start: Option<usize>,
 
+    // The item to scroll to and where to put it. Kept until the item was laid out, which can take
+    // a few frames if it's further away than `max_rows_calculated_per_frame`.
+    scroll_to_item: Option<(usize, Option<Align>)>,
+    // The last frame ran out of rows before it got to `scroll_to_item`, so the next one goes on
+    // from there instead of from the visible rows.
+    resume_scroll_to_item: bool,
+
     check_for_resize: bool,
     scroll_position_sync_on_resize: bool,
     hide_on_resize: Option<Duration>,
@@ -80,6 +87,8 @@ impl VirtualList {
             max_rows_calculated_per_frame: 1000,
             over_scan: 200.0,
             items_inserted_at_start: None,
+            scroll_to_item: None,
+            resume_scroll_to_item: false,
             check_for_resize: true,
             scroll_position_sync_on_resize: true,
             hide_on_resize: Some(Duration::from_millis(100)),
@@ -93,6 +102,19 @@ impl VirtualList {
     /// the scroll position stays the same.
     pub fn items_inserted_at_start(&mut self, scroll_top_items: usize) {
         self.items_inserted_at_start = Some(scroll_top_items);
+    }
+
+    /// Scroll to the item at `index` the next time the list is shown, without an animation.
+    /// `align` says where in the visible area it ends up. `None` scrolls just far enough to show it.
+    ///
+    /// Every item before it that was never shown is laid out once, since its height is not known
+    /// yet. An index past the end of the list is ignored.
+    ///
+    /// If you call [`Self::items_inserted_at_start`] in the same frame, `index` counts the inserted
+    /// items.
+    pub fn scroll_to_item(&mut self, index: usize, align: Option<Align>) {
+        self.scroll_to_item = Some((index, align));
+        self.resume_scroll_to_item = false;
     }
 
     /// Set the overscan, or how much the list should render outside of the visible area.
@@ -150,6 +172,24 @@ impl VirtualList {
                 self.last_width = Some(available_width_rounded);
             }
         }
+
+        // The rows are thrown away on a frame that inserts items at the start, so scroll after it.
+        let scroll_to_item = if self.items_inserted_at_start.is_some() {
+            None
+        } else {
+            self.scroll_to_item = self.scroll_to_item.filter(|(index, _)| *index < length);
+            self.scroll_to_item
+        };
+        if scroll_to_item.is_some() {
+            // An explicit target wins over keeping the position.
+            scroll_to_item_index_visibility = None;
+        }
+        // The item that has to be laid out this frame, even if it is out of view
+        let mut must_reach = scroll_to_item
+            .map(|(index, _)| index)
+            .or(scroll_to_item_index_visibility.map(|(index, _)| index));
+
+        let resume = std::mem::take(&mut self.resume_scroll_to_item) && scroll_to_item.is_some();
 
         // egui time rather than the wall clock, so the window is measured in the same
         // frames everything else animates on.
@@ -209,13 +249,9 @@ impl VirtualList {
             }
 
             if let Some(row) = self.rows.get(row_start_index) {
-                let skip = if let Some((idx, _)) = scroll_to_item_index_visibility {
-                    row.range.start >= idx
-                } else {
-                    false
-                };
+                let skip = must_reach.is_some_and(|index| row.range.start > index);
 
-                if row.pos.y <= visible_rect.min.y && !skip {
+                if (resume || row.pos.y <= visible_rect.min.y) && !skip {
                     ui.add_space(row.pos.y);
                     break;
                 }
@@ -243,6 +279,7 @@ impl VirtualList {
         loop {
             // Bail out if we're recalculating too many items
             if iterations > self.max_rows_calculated_per_frame {
+                self.resume_scroll_to_item = scroll_to_item.is_some() && must_reach.is_some();
                 ui.ctx().request_repaint();
                 break;
             }
@@ -272,7 +309,23 @@ impl VirtualList {
                             Some(Align::Min),
                         );
                         scroll_to_item_index_visibility = None;
+                        must_reach = None;
                         did_scroll = true;
+                    }
+                }
+
+                if let Some((index, align)) = scroll_to_item {
+                    if must_reach.is_some() && range.contains(&index) {
+                        ui.scroll_to_rect_animation(
+                            rect.translate(min),
+                            align,
+                            ScrollAnimation::none(),
+                        );
+                        self.scroll_to_item = None;
+                        must_reach = None;
+                        did_scroll = true;
+                        // The rows around it are laid out once it is in view
+                        ui.ctx().request_repaint();
                     }
                 }
 
@@ -317,7 +370,7 @@ impl VirtualList {
 
                 current_item_index += count;
 
-                if rect.max.y > visible_rect.max.y && scroll_to_item_index_visibility.is_none() {
+                if rect.max.y > visible_rect.max.y && must_reach.is_none() {
                     break;
                 }
             } else {

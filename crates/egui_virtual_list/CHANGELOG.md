@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `VirtualList::scroll_to_item` to scroll to an item by its index
 - A new list is no longer hidden for its first 100ms, which disabled its widgets and dropped clicks; `hide_on_resize` now counts egui time instead of the wall clock
 
 ## 0.13.0

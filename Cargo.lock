@@ -2020,6 +2020,7 @@ version = "0.13.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui_kittest",
  "hello_egui_utils_dev",
  "rand 0.10.2",
  "web-time",
